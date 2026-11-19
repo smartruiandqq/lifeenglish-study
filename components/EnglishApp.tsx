@@ -1,0 +1,138 @@
+"use client";
+
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { assetDb, historyDb } from "@/lib/history";
+import { compressImage } from "@/lib/image";
+import type { EnglishItem, HistoryRecord, VocabularyAsset } from "@/lib/types";
+
+type View = "home" | "ask" | "photo" | "history" | "assets";
+const PAGE_SIZE = 6;
+
+const icons = {
+  camera: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5.5 10 3h4l1.5 2.5H19A2.5 2.5 0 0 1 21.5 8v9A2.5 2.5 0 0 1 19 19.5H5A2.5 2.5 0 0 1 2.5 17V8A2.5 2.5 0 0 1 5 5.5h3.5Z"/><circle cx="12" cy="12.5" r="4"/></svg>,
+  chat: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5a8.2 8.2 0 0 1-9 8.1 9.4 9.4 0 0 1-3.2-.9L3 20.5l1.6-4.6a8.3 8.3 0 1 1 15.9-4.4Z"/><path d="M8 11.5h.1M12 11.5h.1M16 11.5h.1"/></svg>,
+  clock: <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>,
+  sound: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10v4h3l4 3V7l-4 3H5Z"/><path d="M15 9.5a4 4 0 0 1 0 5M17.5 7a7 7 0 0 1 0 10"/></svg>,
+  book: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H11v17H6.5A2.5 2.5 0 0 0 4 22V5.5ZM20 5.5A2.5 2.5 0 0 0 17.5 3H13v17h4.5A2.5 2.5 0 0 1 20 22V5.5Z"/></svg>,
+};
+
+function speak(text: string) { speechSynthesis.cancel(); const speech = new SpeechSynthesisUtterance(text); speech.lang = "en-US"; speech.rate = 0.72; speechSynthesis.speak(speech); }
+
+function useBlobUrl(blob?: Blob | null) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    if (!blob) { setUrl(""); return; }
+    let active = true;
+    const reader = new FileReader();
+    reader.onload = () => { if (active && typeof reader.result === "string") setUrl(reader.result); };
+    reader.onerror = () => { if (active) setUrl(""); };
+    reader.readAsDataURL(blob);
+    return () => { active = false; if (reader.readyState === FileReader.LOADING) reader.abort(); };
+  }, [blob]);
+  return url;
+}
+
+function groupItems(items: EnglishItem[]) {
+  return items.reduce<Record<string, EnglishItem[]>>((groups, item) => {
+    const first = item.en.trim().charAt(0).toUpperCase(); const key = /^[A-Z]$/.test(first) ? first : "#";
+    (groups[key] ||= []).push(item); return groups;
+  }, {});
+}
+
+function ResultList({ items, selectable = false, selected = new Set(), onToggle, onRemove }: { items: EnglishItem[]; selectable?: boolean; selected?: Set<string>; onToggle?: (key: string) => void; onRemove?: (id: string) => void }) {
+  const groups = groupItems(items);
+  return <div className="letter-groups">{Object.keys(groups).sort().map((letter) => <section className="letter-group" key={letter}>
+    <div className="letter-badge">{letter}</div><div className="result-list">{groups[letter].map((item) => {
+      const key = item.en.trim().toLowerCase();
+      const assetId = "id" in item && typeof item.id === "string" ? item.id : "";
+      return <div className={`word-card ${selected.has(key) ? "selected" : ""} ${assetId && onRemove ? "has-remove" : ""}`} key={assetId || key}>
+        {selectable && <input aria-label={`选择 ${item.en}`} type="checkbox" checked={selected.has(key)} onChange={() => onToggle?.(key)}/>}<button className="word-main" onClick={() => speak(item.en)}><span><strong>{item.en}</strong>{item.phonetic && <em>{item.phonetic}</em>}<small>{item.zh}</small></span><span className="sound">{icons.sound}</span></button>
+        {assetId && onRemove && <button className="remove-word" onClick={() => onRemove(assetId)}>从资产库移除</button>}
+      </div>;
+    })}</div>
+  </section>)}</div>;
+}
+
+function VocabularyResults({ items, source }: { items: EnglishItem[]; source: "ask" | "photo" }) {
+  const [selected, setSelected] = useState<Set<string>>(new Set()); const [notice, setNotice] = useState(""); const [adding, setAdding] = useState(false);
+  const keyed = items.map((item) => ({ item, key: item.en.trim().toLowerCase() }));
+  function toggle(key: string) { setSelected((old) => { const next = new Set(old); next.has(key) ? next.delete(key) : next.add(key); return next; }); }
+  async function add(chosen: EnglishItem[]) {
+    setAdding(true); setNotice("");
+    try { const enriched = await ensurePhonetics(chosen); const count = await assetDb.addMany(enriched, source); setNotice(count ? `已添加 ${count} 个到单词资产库` : "这些内容已经在资产库里，缺失音标也已补全"); }
+    catch (error) { setNotice(error instanceof Error ? error.message : "添加失败，请重试"); }
+    finally { setAdding(false); }
+  }
+  return <div className="vocabulary-results"><div className="asset-actions"><button disabled={adding} onClick={() => add(items)}>{adding ? "正在补全音标…" : "全部加入资产库"}</button><button disabled={adding || !selected.size} onClick={() => add(keyed.filter((row) => selected.has(row.key)).map((row) => row.item))}>加入已选（{selected.size}）</button></div>{notice && <p className="success">{notice}</p>}<ResultList items={items} selectable selected={selected} onToggle={toggle}/></div>;
+}
+
+async function readError(response: Response, fallback: string) { const body = await response.json().catch(() => ({})); return body.error || fallback; }
+async function ensurePhonetics(items: EnglishItem[]) {
+  if (items.every((item) => item.phonetic)) return items;
+  const response = await fetch("/api/phonetics", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items }) });
+  if (!response.ok) throw new Error(await readError(response, "音标补充失败，请重试"));
+  const data = await response.json();
+  const phonetics = new Map<string, string>((data.items as EnglishItem[]).map((item) => [item.en.trim().toLowerCase(), item.phonetic || ""]));
+  return items.map((item, index) => ({ ...item, phonetic: item.phonetic || phonetics.get(item.en.trim().toLowerCase()) || data.items[index]?.phonetic }));
+}
+
+export function EnglishApp() {
+  const [view, setView] = useState<View>("home"); const [text, setText] = useState(""); const [items, setItems] = useState<EnglishItem[]>([]);
+  const [records, setRecords] = useState<HistoryRecord[]>([]); const [assets, setAssets] = useState<VocabularyAsset[]>([]); const [assetQuery, setAssetQuery] = useState(""); const [assetLetter, setAssetLetter] = useState(""); const [selectedRecord, setSelectedRecord] = useState<HistoryRecord | null>(null);
+  const [page, setPage] = useState(1); const [image, setImage] = useState<Blob | null>(null); const [busy, setBusy] = useState(false); const [repairingAssets, setRepairingAssets] = useState(false); const [assetNotice, setAssetNotice] = useState(""); const [error, setError] = useState("");
+  const fileRef = useRef<HTMLInputElement>(null); const imageUrl = useBlobUrl(image); const pageCount = Math.max(1, Math.ceil(records.length / PAGE_SIZE));
+  const availableLetters = useMemo(() => new Set(assets.map((asset) => asset.en.trim().charAt(0).toUpperCase()).filter((letter) => /^[A-Z]$/.test(letter))), [assets]);
+  const filteredAssets = useMemo(() => {
+    const query = assetQuery.trim().toLowerCase();
+    return assets.filter((asset) => {
+      const matchesLetter = !assetLetter || asset.en.trim().toUpperCase().startsWith(assetLetter);
+      const matchesQuery = !query || asset.en.toLowerCase().includes(query) || asset.zh.toLowerCase().includes(query) || asset.phonetic?.toLowerCase().includes(query);
+      return matchesLetter && matchesQuery;
+    });
+  }, [assets, assetLetter, assetQuery]);
+  useEffect(() => { if (view === "history") historyDb.list().then(setRecords).catch(() => setError("历史记录读取失败")); if (view === "assets") assetDb.list().then(setAssets).catch(() => setError("资产库读取失败")); }, [view]);
+  function go(next: View) { setView(next); setError(""); setItems([]); setImage(null); setSelectedRecord(null); setPage(1); }
+
+  async function ask() {
+    if (!text.trim()) return setError("先写下你想问的内容吧"); setBusy(true); setError(""); setItems([]);
+    try { const response = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) }); if (!response.ok) throw new Error(await readError(response, "翻译失败，请再试一次")); const data = await response.json(); setItems(data.items); await historyDb.save({ id: crypto.randomUUID(), type: "ask", createdAt: Date.now(), input: text.trim(), items: data.items }); }
+    catch (e) { setError(e instanceof Error ? e.message : "翻译失败，请再试一次"); } finally { setBusy(false); }
+  }
+  async function analyzeImage(blob: Blob) {
+    setBusy(true); setError(""); setItems([]);
+    try { const form = new FormData(); form.append("image", blob, "photo.jpg"); const response = await fetch("/api/photo", { method: "POST", body: form }); if (!response.ok) throw new Error(await readError(response, "识别失败，请再试一次")); const data = await response.json(); setItems(data.items); await historyDb.save({ id: crypto.randomUUID(), type: "photo", createdAt: Date.now(), image: blob, items: data.items }); }
+    catch (e) { setError(e instanceof Error ? e.message : "识别失败，请再试一次"); } finally { setBusy(false); }
+  }
+  async function chooseImage(event: ChangeEvent<HTMLInputElement>) { const file = event.target.files?.[0]; if (!file) return; try { const compressed = await compressImage(file); setImage(compressed); await analyzeImage(compressed); } catch (e) { setError(e instanceof Error ? e.message : "图片处理失败"); } finally { if (fileRef.current) fileRef.current.value = ""; } }
+  async function removeRecord(id: string) { await historyDb.remove(id); setRecords((old) => old.filter((row) => row.id !== id)); }
+  async function removeAsset(id: string) { await assetDb.remove(id); setAssets((old) => old.filter((row) => row.id !== id)); }
+  async function repairAssetPhonetics() {
+    const missing = assets.filter((asset) => !asset.phonetic); if (!missing.length) return;
+    setRepairingAssets(true); setAssetNotice("");
+    try { const enriched = await ensurePhonetics(missing); await assetDb.addMany(enriched, missing[0].source); setAssets(await assetDb.list()); setAssetNotice(`已补全 ${missing.length} 个音标`); }
+    catch (repairError) { setAssetNotice(repairError instanceof Error ? repairError.message : "音标补充失败，请重试"); }
+    finally { setRepairingAssets(false); }
+  }
+
+  if (view === "home") return <main className="shell home"><div className="sun"/><div className="cloud cloud-a"/><div className="cloud cloud-b"/><header className="hero"><span className="eyebrow">MY LITTLE ENGLISH</span><h1>生活英语<span>小乐园</span></h1><p>看一看，问一问，英语就在身边</p></header><section className="actions"><button className="action-card coral" onClick={() => go("photo")}><span className="big-icon">{icons.camera}</span><span><strong>拍一拍</strong><small>发现照片里的英语</small></span></button><button className="action-card blue" onClick={() => go("ask")}><span className="big-icon">{icons.chat}</span><span><strong>问一问</strong><small>我想知道怎么说</small></span></button></section><nav className="home-links"><button onClick={() => go("history")}>{icons.clock}<span>学习记录</span></button><button onClick={() => go("assets")}>{icons.book}<span>单词资产库</span></button></nav><p className="footer-note">每天认识一点点，英语进步一大步！</p></main>;
+
+  const titles: Record<Exclude<View, "home">, [string, string]> = { ask: ["问一问", "中文变英文"], photo: ["拍一拍", "发现身边的单词"], history: ["学习记录", "看看学过什么"], assets: ["单词资产库", "收藏起来慢慢学"] };
+  return <main className="shell inner"><header className="topbar"><button className="back" onClick={() => selectedRecord ? setSelectedRecord(null) : go("home")} aria-label="返回">‹</button><div><strong>{selectedRecord ? "记录详情" : titles[view as Exclude<View, "home">][0]}</strong><small>{selectedRecord ? formatDate(selectedRecord.createdAt) : titles[view as Exclude<View, "home">][1]}</small></div></header>
+    {view === "ask" && <section className="panel"><label htmlFor="question">你想知道什么英语？</label><textarea id="question" value={text} onChange={(e) => setText(e.target.value)} placeholder={'词语可以用换行、空格、逗号等分开\n也可以写一整句话'} maxLength={500}/><div className="helper"><span>支持语音输入和常见分隔符</span><span>{text.length}/500</span></div><button className="primary" onClick={ask} disabled={busy}>{busy ? "正在认真想…" : "看英文"}</button>{error && <p className="error">{error}</p>}{items.length > 0 && <><h2>英语可以这样说</h2><VocabularyResults items={items} source="ask"/></>}</section>}
+    {view === "photo" && <section className="panel photo-panel"><input ref={fileRef} className="sr-only" id="photo" type="file" accept="image/*" capture="environment" onChange={chooseImage}/>{!image && <label className="photo-picker" htmlFor="photo"><span className="picker-icon">{icons.camera}</span><strong>拍照或选择照片</strong><small>找一张身边物品的照片吧</small></label>}{image && <><img className="preview" src={imageUrl} alt="准备识别的照片"/><div className="photo-options"><label htmlFor="photo">换一张</label>{error && <button onClick={() => analyzeImage(image)} disabled={busy}>重新识别</button>}</div></>}{busy && <div className="loading"><span/><p>正在看看照片里有什么…</p></div>}{error && <p className="error">{error}</p>}{items.length > 0 && <><h2>我发现了这些</h2><VocabularyResults items={items} source="photo"/></>}</section>}
+    {view === "history" && (selectedRecord ? <HistoryDetail record={selectedRecord}/> : <section className="history-list">{error && <p className="error">{error}</p>}{!error && !records.length && <Empty text="还没有学习记录" sub="去拍一拍或问一问吧！"/>}{records.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((record) => <HistorySummary key={record.id} record={record} onOpen={() => setSelectedRecord(record)} onRemove={removeRecord}/>)}{records.length > PAGE_SIZE && <div className="pagination"><button disabled={page === 1} onClick={() => setPage((p) => p - 1)}>上一页</button><span>{page} / {pageCount}</span><button disabled={page === pageCount} onClick={() => setPage((p) => p + 1)}>下一页</button></div>}</section>)}
+    {view === "assets" && <section className="asset-library">{!assets.length && <Empty text="资产库还是空的" sub="识别或查询后，把喜欢的单词加进来吧！"/>}{assets.length > 0 && <><div className="asset-search"><label htmlFor="asset-query">搜索资产库</label><div className="search-box"><span>⌕</span><input id="asset-query" value={assetQuery} onChange={(event) => setAssetQuery(event.target.value)} placeholder="输入英文、中文翻译或音标"/>{assetQuery && <button onClick={() => setAssetQuery("")} aria-label="清空搜索">×</button>}</div><div className="letter-filter"><button className={!assetLetter ? "active" : ""} onClick={() => setAssetLetter("")}>全部</button>{"ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((letter) => <button key={letter} className={assetLetter === letter ? "active" : ""} disabled={!availableLetters.has(letter)} onClick={() => setAssetLetter(letter)}>{letter}</button>)}</div><div className="asset-count"><p>共 {assets.length} 个，找到 {filteredAssets.length} 个</p>{assets.some((asset) => !asset.phonetic) && <button disabled={repairingAssets} onClick={repairAssetPhonetics}>{repairingAssets ? "正在补全…" : "补全缺失音标"}</button>}</div>{assetNotice && <p className="success">{assetNotice}</p>}</div>{filteredAssets.length ? <ResultList items={filteredAssets} onRemove={removeAsset}/> : <div className="no-results"><span>🔎</span><strong>没有找到这个单词</strong><p>换个英文、中文翻译或首字母试试</p></div>}</>}</section>}
+  </main>;
+}
+
+function formatDate(value: number) { return new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(value); }
+function Empty({ text, sub }: { text: string; sub: string }) { return <div className="empty"><span>🌱</span><strong>{text}</strong><p>{sub}</p></div>; }
+function HistorySummary({ record, onOpen, onRemove }: { record: HistoryRecord; onOpen: () => void; onRemove: (id: string) => void }) {
+  const url = useBlobUrl(record.image);
+  const title = record.type === "photo" ? `照片里的 ${record.items.length} 个单词` : record.input?.slice(0, 32) || `查询了 ${record.items.length} 项`;
+  return <article className="history-summary"><button className="summary-open" onClick={onOpen}>{url ? <img src={url} alt="历史照片"/> : <span className="summary-icon">{icons.chat}</span>}<span className="summary-copy"><strong>{title}</strong><small>{formatDate(record.createdAt)} · {record.items.length} 项</small></span><b>›</b></button><button className="delete-record" onClick={() => onRemove(record.id)}>删除</button></article>;
+}
+function HistoryDetail({ record }: { record: HistoryRecord }) {
+  const url = useBlobUrl(record.image);
+  return <section className="record-detail">{url && <img src={url} alt="历史照片"/>}{record.input && <p className="record-input">“{record.input}”</p>}<VocabularyResults items={record.items} source={record.type}/></section>;
+}
