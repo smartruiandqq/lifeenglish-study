@@ -16,7 +16,136 @@ const icons = {
   book: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H11v17H6.5A2.5 2.5 0 0 0 4 22V5.5ZM20 5.5A2.5 2.5 0 0 0 17.5 3H13v17h4.5A2.5 2.5 0 0 1 20 22V5.5Z"/></svg>,
 };
 
-function speak(text: string) { speechSynthesis.cancel(); const speech = new SpeechSynthesisUtterance(text); speech.lang = "en-US"; speech.rate = 0.72; speechSynthesis.speak(speech); }
+// 点读发音按设备分流：
+// - 电脑：优先浏览器原生 speechSynthesis（快、可离线），失败自动回退服务端 Edge TTS。
+// - 手机：直接用服务端 Edge TTS 生成音频播放（手机浏览器普遍缺英文语音引擎）。
+let audioCtx: AudioContext | null = null;
+const voiceBufferCache = new Map<string, AudioBuffer>();
+const voiceUrlCache = new Map<string, string>();
+
+function getAudioCtx(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  if (!audioCtx) {
+    const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return null;
+    audioCtx = new Ctor();
+  }
+  return audioCtx;
+}
+
+function showSpeechNotice(message: string) {
+  if (typeof document === "undefined") return;
+  let el = document.getElementById("speech-notice") as HTMLDivElement | null;
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "speech-notice";
+    el.setAttribute("role", "status");
+    el.style.cssText = "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);max-width:86%;background:#2f3542;color:#fff;padding:10px 16px;border-radius:10px;font-size:14px;line-height:1.5;z-index:9999;text-align:center;box-shadow:0 4px 16px rgba(0,0,0,.25)";
+    document.body.appendChild(el);
+  }
+  el.textContent = message;
+  el.style.display = "block";
+  window.setTimeout(() => { if (el) el.style.display = "none"; }, 3200);
+}
+
+function hideSpeechNotice() {
+  const el = document.getElementById("speech-notice");
+  if (el) el.style.display = "none";
+}
+
+// 判断是否移动设备（含 iPad 桌面模式）
+function isMobile(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua)) return true;
+  return navigator.maxTouchPoints > 1 && /Macintosh/i.test(ua);
+}
+
+// 电脑端：浏览器原生朗读。成功返回 true；不支持或超时静默失败时返回 false 以便回退。
+function speakNative(text: string, onFail: () => void): boolean {
+  if (typeof window === "undefined" || !("speechSynthesis" in window) || typeof SpeechSynthesisUtterance === "undefined") return false;
+  try {
+    const synth = window.speechSynthesis;
+    const speech = new SpeechSynthesisUtterance(text);
+    speech.lang = "en-US";
+    speech.rate = 0.85;
+    let done = false;
+    let failed = false;
+    const failOnce = () => { if (!done && !failed) { failed = true; onFail(); } };
+    speech.onstart = () => { done = true; };
+    speech.onerror = (e) => {
+      const reason = (e as SpeechSynthesisErrorEvent).error;
+      if (reason === "interrupted" || reason === "canceled") return;
+      failOnce();
+    };
+    synth.cancel();
+    synth.speak(speech);
+    window.setTimeout(failOnce, 900); // 超时未开始视为失败，回退 Edge TTS
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// 服务端 Edge TTS：生成音频后播放，手机端与回退场景使用。
+async function speakEdge(text: string) {
+  if (typeof window === "undefined") return;
+  const ctx = getAudioCtx();
+  // iOS 需要在用户点击的同步阶段解锁音频上下文，放在 await 之前
+  if (ctx && ctx.state === "suspended") void ctx.resume();
+
+  try {
+    if (ctx && voiceBufferCache.has(text)) {
+      if (ctx.state === "suspended") await ctx.resume();
+      const src = ctx.createBufferSource();
+      src.buffer = voiceBufferCache.get(text)!;
+      src.connect(ctx.destination);
+      src.start();
+      return;
+    }
+    const cachedUrl = voiceUrlCache.get(text);
+    if (!ctx && cachedUrl) { await new Audio(cachedUrl).play(); return; }
+
+    showSpeechNotice("发音生成中…");
+    const response = await fetch("/api/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(detail.error || "发音生成失败，请重试");
+    }
+    hideSpeechNotice();
+    const arr = await response.arrayBuffer();
+
+    if (ctx) {
+      const buffer = await ctx.decodeAudioData(arr);
+      voiceBufferCache.set(text, buffer);
+      if (ctx.state === "suspended") await ctx.resume();
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(ctx.destination);
+      src.start();
+    } else {
+      const url = URL.createObjectURL(new Blob([arr], { type: "audio/mpeg" }));
+      voiceUrlCache.set(text, url);
+      await new Audio(url).play();
+    }
+  } catch (e) {
+    hideSpeechNotice();
+    showSpeechNotice(e instanceof Error ? e.message : "发音加载失败，请检查网络");
+  }
+}
+
+// 统一入口：电脑优先原生朗读，手机及回退走服务端 Edge TTS。
+function speak(text: string) {
+  if (!isMobile()) {
+    const started = speakNative(text, () => { void speakEdge(text); });
+    if (started) return;
+  }
+  void speakEdge(text);
+}
 
 function useBlobUrl(blob?: Blob | null) {
   const [url, setUrl] = useState("");
@@ -119,7 +248,7 @@ export function EnglishApp() {
   const titles: Record<Exclude<View, "home">, [string, string]> = { ask: ["问一问", "中文变英文"], photo: ["拍一拍", "发现身边的单词"], history: ["学习记录", "看看学过什么"], assets: ["单词资产库", "收藏起来慢慢学"] };
   return <main className="shell inner"><header className="topbar"><button className="back" onClick={() => selectedRecord ? setSelectedRecord(null) : go("home")} aria-label="返回">‹</button><div><strong>{selectedRecord ? "记录详情" : titles[view as Exclude<View, "home">][0]}</strong><small>{selectedRecord ? formatDate(selectedRecord.createdAt) : titles[view as Exclude<View, "home">][1]}</small></div></header>
     {view === "ask" && <section className="panel"><label htmlFor="question">你想知道什么英语？</label><textarea id="question" value={text} onChange={(e) => setText(e.target.value)} placeholder={'词语可以用换行、空格、逗号等分开\n也可以写一整句话'} maxLength={500}/><div className="helper"><span>支持语音输入和常见分隔符</span><span>{text.length}/500</span></div><button className="primary" onClick={ask} disabled={busy}>{busy ? "正在认真想…" : "看英文"}</button>{error && <p className="error">{error}</p>}{items.length > 0 && <><h2>英语可以这样说</h2><VocabularyResults items={items} source="ask"/></>}</section>}
-    {view === "photo" && <section className="panel photo-panel"><input ref={fileRef} className="sr-only" id="photo" type="file" accept="image/*" capture="environment" onChange={chooseImage}/>{!image && <label className="photo-picker" htmlFor="photo"><span className="picker-icon">{icons.camera}</span><strong>拍照或选择照片</strong><small>找一张身边物品的照片吧</small></label>}{image && <><img className="preview" src={imageUrl} alt="准备识别的照片"/><div className="photo-options"><label htmlFor="photo">换一张</label>{error && <button onClick={() => analyzeImage(image)} disabled={busy}>重新识别</button>}</div></>}{busy && <div className="loading"><span/><p>正在看看照片里有什么…</p></div>}{error && <p className="error">{error}</p>}{items.length > 0 && <><h2>我发现了这些</h2><VocabularyResults items={items} source="photo"/></>}</section>}
+    {view === "photo" && <section className="panel photo-panel"><input ref={fileRef} className="sr-only" id="photo" type="file" accept="image/*" onChange={chooseImage}/>{!image && <label className="photo-picker" htmlFor="photo"><span className="picker-icon">{icons.camera}</span><strong>拍照或选择照片</strong><small>找一张身边物品的照片吧</small></label>}{image && <><img className="preview" src={imageUrl} alt="准备识别的照片"/><div className="photo-options"><label htmlFor="photo">换一张</label>{error && <button onClick={() => analyzeImage(image)} disabled={busy}>重新识别</button>}</div></>}{busy && <div className="loading"><span/><p>正在看看照片里有什么…</p></div>}{error && <p className="error">{error}</p>}{items.length > 0 && <><h2>我发现了这些</h2><VocabularyResults items={items} source="photo"/></>}</section>}
     {view === "history" && (selectedRecord ? <HistoryDetail record={selectedRecord}/> : <section className="history-list">{error && <p className="error">{error}</p>}{!error && !records.length && <Empty text="还没有学习记录" sub="去拍一拍或问一问吧！"/>}{records.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((record) => <HistorySummary key={record.id} record={record} onOpen={() => setSelectedRecord(record)} onRemove={removeRecord}/>)}{records.length > PAGE_SIZE && <div className="pagination"><button disabled={page === 1} onClick={() => setPage((p) => p - 1)}>上一页</button><span>{page} / {pageCount}</span><button disabled={page === pageCount} onClick={() => setPage((p) => p + 1)}>下一页</button></div>}</section>)}
     {view === "assets" && <section className="asset-library">{!assets.length && <Empty text="资产库还是空的" sub="识别或查询后，把喜欢的单词加进来吧！"/>}{assets.length > 0 && <><div className="asset-search"><label htmlFor="asset-query">搜索资产库</label><div className="search-box"><span>⌕</span><input id="asset-query" value={assetQuery} onChange={(event) => setAssetQuery(event.target.value)} placeholder="输入英文、中文翻译或音标"/>{assetQuery && <button onClick={() => setAssetQuery("")} aria-label="清空搜索">×</button>}</div><div className="letter-filter"><button className={!assetLetter ? "active" : ""} onClick={() => setAssetLetter("")}>全部</button>{"ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((letter) => <button key={letter} className={assetLetter === letter ? "active" : ""} disabled={!availableLetters.has(letter)} onClick={() => setAssetLetter(letter)}>{letter}</button>)}</div><div className="asset-count"><p>共 {assets.length} 个，找到 {filteredAssets.length} 个</p>{assets.some((asset) => !asset.phonetic) && <button disabled={repairingAssets} onClick={repairAssetPhonetics}>{repairingAssets ? "正在补全…" : "补全缺失音标"}</button>}</div>{assetNotice && <p className="success">{assetNotice}</p>}</div>{filteredAssets.length ? <ResultList items={filteredAssets} onRemove={removeAsset}/> : <div className="no-results"><span>🔎</span><strong>没有找到这个单词</strong><p>换个英文、中文翻译或首字母试试</p></div>}</>}</section>}
   </main>;

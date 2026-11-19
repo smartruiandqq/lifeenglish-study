@@ -23,8 +23,10 @@ export const AI_PROVIDER_PRESETS = {
   volcengine: {
     name: "火山方舟",
     apiUrl: "https://ark.cn-beijing.volces.com/api/v3",
-    model: "doubao-seed-1-6-flash-250615",
-    visionModel: "doubao-seed-1-6-250615",
+    // 火山方舟通常用推理接入点 ID 调用；具体 ID 在 .env 的 AI_MODEL / AI_VISION_MODEL 覆盖。
+    // 这里保留一个当前在售的通用模型名作为兜底，实际以 .env 覆盖为准。
+    model: "doubao-seed-2-1-lite-260915",
+    visionModel: "doubao-seed-2-1-lite-260915",
     imageBase64Prefix: true,
   },
   zhipu: {
