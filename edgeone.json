@@ -1,10 +1,7 @@
 {
   "installCommand": "npm ci",
   "buildCommand": "npm run build",
-  "nodeVersion": "20.19.0",
   "cloudFunctions": {
-    "nodejs": {
-      "maxDuration": 90
-    }
+    "maxDuration": 90
   }
 }
