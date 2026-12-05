@@ -1,11 +1,13 @@
 "use client";
 
 import { ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
-import { assetDb, historyDb } from "@/lib/history";
+import { assetDb, historyDb, studyDb } from "@/lib/history";
 import { compressImage } from "@/lib/image";
-import type { EnglishItem, HistoryRecord, VocabularyAsset } from "@/lib/types";
+import type { EnglishItem, HistoryRecord, StudyStats, VocabularyAsset } from "@/lib/types";
+import { EarTraining } from "@/components/EarTraining";
+import { SpeakingPractice } from "@/components/SpeakingPractice";
 
-type View = "home" | "ask" | "photo" | "history" | "assets";
+type View = "home" | "ask" | "photo" | "ear" | "speak" | "history" | "assets";
 const PAGE_SIZE = 6;
 
 const icons = {
@@ -14,6 +16,8 @@ const icons = {
   clock: <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>,
   sound: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10v4h3l4 3V7l-4 3H5Z"/><path d="M15 9.5a4 4 0 0 1 0 5M17.5 7a7 7 0 0 1 0 10"/></svg>,
   book: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H11v17H6.5A2.5 2.5 0 0 0 4 22V5.5ZM20 5.5A2.5 2.5 0 0 0 17.5 3H13v17h4.5A2.5 2.5 0 0 1 20 22V5.5Z"/></svg>,
+  headphones: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><path d="M7 13H5a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h2v-7ZM17 13h2a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-2v-7Z"/></svg>,
+  microphone: <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>,
 };
 
 // 点读发音按设备分流：
@@ -209,6 +213,7 @@ export function EnglishApp() {
   const [view, setView] = useState<View>("home"); const [text, setText] = useState(""); const [items, setItems] = useState<EnglishItem[]>([]);
   const [records, setRecords] = useState<HistoryRecord[]>([]); const [assets, setAssets] = useState<VocabularyAsset[]>([]); const [assetQuery, setAssetQuery] = useState(""); const [assetLetter, setAssetLetter] = useState(""); const [selectedRecord, setSelectedRecord] = useState<HistoryRecord | null>(null);
   const [page, setPage] = useState(1); const [image, setImage] = useState<Blob | null>(null); const [busy, setBusy] = useState(false); const [repairingAssets, setRepairingAssets] = useState(false); const [assetNotice, setAssetNotice] = useState(""); const [error, setError] = useState("");
+  const [studyStats, setStudyStats] = useState<StudyStats | null>(null);
   const fileRef = useRef<HTMLInputElement>(null); const imageUrl = useBlobUrl(image); const pageCount = Math.max(1, Math.ceil(records.length / PAGE_SIZE));
   const availableLetters = useMemo(() => new Set(assets.map((asset) => asset.en.trim().charAt(0).toUpperCase()).filter((letter) => /^[A-Z]$/.test(letter))), [assets]);
   const filteredAssets = useMemo(() => {
@@ -220,6 +225,7 @@ export function EnglishApp() {
     });
   }, [assets, assetLetter, assetQuery]);
   useEffect(() => { if (view === "history") historyDb.list().then(setRecords).catch(() => setError("历史记录读取失败")); if (view === "assets") assetDb.list().then(setAssets).catch(() => setError("资产库读取失败")); }, [view]);
+  useEffect(() => { studyDb.get().then(setStudyStats).catch(() => undefined); }, [view]);
   function go(next: View) { setView(next); setError(""); setItems([]); setImage(null); setSelectedRecord(null); setPage(1); }
 
   async function ask() {
@@ -256,12 +262,14 @@ export function EnglishApp() {
     finally { setRepairingAssets(false); }
   }
 
-  if (view === "home") return <main className="shell home"><div className="sun"/><div className="cloud cloud-a"/><div className="cloud cloud-b"/><header className="hero"><span className="eyebrow">MY LITTLE ENGLISH</span><h1>生活英语<span>小乐园</span></h1><p>看一看，问一问，英语就在身边</p></header><section className="actions"><button className="action-card coral" onClick={() => go("photo")}><span className="big-icon">{icons.camera}</span><span><strong>拍一拍</strong><small>发现照片里的英语</small></span></button><button className="action-card blue" onClick={() => go("ask")}><span className="big-icon">{icons.chat}</span><span><strong>问一问</strong><small>我想知道怎么说</small></span></button></section><nav className="home-links"><button onClick={() => go("history")}>{icons.clock}<span>学习记录</span></button><button onClick={() => go("assets")}>{icons.book}<span>单词资产库</span></button></nav><p className="footer-note">每天认识一点点，英语进步一大步！</p></main>;
+  if (view === "home") return <main className="shell home"><div className="sun"/><div className="cloud cloud-a"/><div className="cloud cloud-b"/><header className="hero"><span className="eyebrow">MY LITTLE ENGLISH</span><h1>生活英语<span>小乐园</span></h1><p>看一看，问一问，英语就在身边</p></header>{studyStats && <button className="today-banner" onClick={() => go("ear")}><span>🔥 连续 {studyStats.streak} 天</span><strong>今日任务：听 5 个单词</strong><b>开始 ›</b></button>}<section className="actions"><button className="action-card coral" onClick={() => go("photo")}><span className="big-icon">{icons.camera}</span><span><strong>拍一拍</strong><small>发现照片里的英语</small></span></button><button className="action-card blue" onClick={() => go("ask")}><span className="big-icon">{icons.chat}</span><span><strong>问一问</strong><small>我想知道怎么说</small></span></button><button className="action-card green" onClick={() => go("ear")}><span className="big-icon">{icons.headphones}</span><span><strong>磨耳朵</strong><small>每天听一点，玩一玩</small></span></button><button className="action-card purple" onClick={() => go("speak")}><span className="big-icon">{icons.microphone}</span><span><strong>开口练</strong><small>听一听，录下来，对照练</small></span></button></section><nav className="home-links"><button onClick={() => go("history")}>{icons.clock}<span>学习记录</span></button><button onClick={() => go("assets")}>{icons.book}<span>单词资产库</span></button></nav><p className="footer-note">每天认识一点点，英语进步一大步！</p></main>;
 
-  const titles: Record<Exclude<View, "home">, [string, string]> = { ask: ["问一问", "中文变英文"], photo: ["拍一拍", "发现身边的单词"], history: ["学习记录", "看看学过什么"], assets: ["单词资产库", "收藏起来慢慢学"] };
+  const titles: Record<Exclude<View, "home">, [string, string]> = { ask: ["问一问", "中文变英文"], photo: ["拍一拍", "发现身边的单词"], ear: ["磨耳朵", "今天听一点，记得更牢"], speak: ["开口练", "听标准发音，录下自己的声音"], history: ["学习记录", "看看学过什么"], assets: ["单词资产库", "收藏起来慢慢学"] };
   return <main className="shell inner"><header className="topbar"><button className="back" onClick={() => selectedRecord ? setSelectedRecord(null) : go("home")} aria-label="返回">‹</button><div><strong>{selectedRecord ? "记录详情" : titles[view as Exclude<View, "home">][0]}</strong><small>{selectedRecord ? formatDate(selectedRecord.createdAt) : titles[view as Exclude<View, "home">][1]}</small></div></header>
     {view === "ask" && <section className="panel"><label htmlFor="question">你想知道什么英语？</label><textarea id="question" value={text} onChange={(e) => setText(e.target.value)} placeholder={'词语可以用换行、空格、逗号等分开\n也可以写一整句话'} maxLength={500}/><div className="helper"><span>支持语音输入和常见分隔符</span><span>{text.length}/500</span></div><button className="primary" onClick={ask} disabled={busy}>{busy ? "正在认真想…" : "看英文"}</button>{error && <p className="error">{error}</p>}{items.length > 0 && <><h2>英语可以这样说</h2><VocabularyResults items={items} source="ask"/></>}</section>}
     {view === "photo" && <section className="panel photo-panel"><input ref={fileRef} className="sr-only" id="photo" type="file" accept="image/*" onChange={chooseImage}/>{!image && <label className="photo-picker" htmlFor="photo"><span className="picker-icon">{icons.camera}</span><strong>拍照或选择照片</strong><small>找一张身边物品的照片吧</small></label>}{image && <><img className="preview" src={imageUrl} alt="准备识别的照片"/><div className="photo-options"><label htmlFor="photo">换一张</label>{error && <button onClick={() => analyzeImage(image)} disabled={busy}>重新识别</button>}</div></>}{busy && <div className="loading"><span/><p>正在看看照片里有什么…</p></div>}{error && <p className="error">{error}</p>}{items.length > 0 && <><h2>我发现了这些</h2><VocabularyResults items={items} source="photo"/></>}</section>}
+    {view === "ear" && <EarTraining onStatsChange={setStudyStats}/>}
+    {view === "speak" && <SpeakingPractice/>}
     {view === "history" && (selectedRecord ? <HistoryDetail record={selectedRecord}/> : <section className="history-list">{error && <p className="error">{error}</p>}{!error && !records.length && <Empty text="还没有学习记录" sub="去拍一拍或问一问吧！"/>}{records.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((record) => <HistorySummary key={record.id} record={record} onOpen={() => openRecord(record)} onRemove={removeRecord}/>)}{records.length > PAGE_SIZE && <div className="pagination"><button disabled={page === 1} onClick={() => setPage((p) => p - 1)}>上一页</button><span>{page} / {pageCount}</span><button disabled={page === pageCount} onClick={() => setPage((p) => p + 1)}>下一页</button></div>}</section>)}
     {view === "assets" && <section className="asset-library">{!assets.length && <Empty text="资产库还是空的" sub="识别或查询后，把喜欢的单词加进来吧！"/>}{assets.length > 0 && <><div className="asset-search"><label htmlFor="asset-query">搜索资产库</label><div className="search-box"><span>⌕</span><input id="asset-query" value={assetQuery} onChange={(event) => setAssetQuery(event.target.value)} placeholder="输入英文、中文翻译或音标"/>{assetQuery && <button onClick={() => setAssetQuery("")} aria-label="清空搜索">×</button>}</div><div className="letter-filter"><button className={!assetLetter ? "active" : ""} onClick={() => setAssetLetter("")}>全部</button>{"ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((letter) => <button key={letter} className={assetLetter === letter ? "active" : ""} disabled={!availableLetters.has(letter)} onClick={() => setAssetLetter(letter)}>{letter}</button>)}</div><div className="asset-count"><p>共 {assets.length} 个，找到 {filteredAssets.length} 个</p>{assets.some((asset) => !asset.phonetic) && <button disabled={repairingAssets} onClick={repairAssetPhonetics}>{repairingAssets ? "正在补全…" : "补全缺失音标"}</button>}</div>{assetNotice && <p className="success">{assetNotice}</p>}</div>{filteredAssets.length ? <ResultList items={filteredAssets} onRemove={removeAsset}/> : <div className="no-results"><span>🔎</span><strong>没有找到这个单词</strong><p>换个英文、中文翻译或首字母试试</p></div>}</>}</section>}
   </main>;
